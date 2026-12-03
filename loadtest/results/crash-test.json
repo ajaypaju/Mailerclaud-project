@@ -1,0 +1,14 @@
+{
+  "run_id": "run-1796282284406",
+  "requests_sent": 20000,
+  "created_201": 16000,
+  "duplicates_returned_200": 4000,
+  "errors": 0,
+  "duration_s": 32.8,
+  "throughput_rps": 608.9,
+  "latency_ms": {
+    "p50": 76.9,
+    "p95": 117.6,
+    "p99": 157.6
+  }
+}

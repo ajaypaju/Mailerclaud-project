@@ -1,0 +1,88 @@
+services:
+  # Source of truth for submissions. wal_level=logical lets Flink tail the
+  # write-ahead log (CDC) instead of the app having to publish events itself.
+  postgres:
+    image: postgres:16
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=4
+      - -c
+      - max_wal_senders=4
+      - -c
+      - max_connections=200
+    environment:
+      POSTGRES_DB: submissions
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: secret
+    ports:
+      - "5434:5432" # 5434 on the host so it doesn't clash with a local Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d submissions"]
+      interval: 2s
+      retries: 30
+
+  # Laravel on nginx + php-fpm (prebuilt image, keep-alive, opcache). The PHP
+  # built-in dev server opens a new TCP connection per request and cannot
+  # sustain the load test.
+  app:
+    image: serversideup/php:8.4-fpm-nginx
+    ports:
+      - "8088:8080"
+    volumes:
+      - ./:/var/www/html
+    environment:
+      DB_HOST: postgres # real env vars take precedence over .env
+      DB_PORT: 5432
+      APP_DEBUG: "false"
+      LOG_LEVEL: warning
+      PHP_OPCACHE_ENABLE: "1"
+      PHP_FPM_PM_CONTROL: static
+      PHP_FPM_PM_MAX_CHILDREN: "20"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  jobmanager:
+    build: ./flink
+    command: jobmanager
+    ports:
+      - "8081:8081" # Flink web UI
+    environment:
+      FLINK_PROPERTIES: &flink-properties |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        parallelism.default: 1
+        execution.checkpointing.interval: 5s
+        execution.checkpointing.mode: EXACTLY_ONCE
+        execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+        state.backend.type: rocksdb
+        state.backend.incremental: true
+        state.checkpoints.dir: file:///opt/flink/checkpoints
+        restart-strategy.type: fixed-delay
+        restart-strategy.fixed-delay.attempts: 1000
+        restart-strategy.fixed-delay.delay: 5s
+    volumes:
+      - ./flink/sql:/opt/flink/sql:ro
+      - flink-checkpoints:/opt/flink/checkpoints
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  taskmanager:
+    build: ./flink
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: *flink-properties
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+    depends_on:
+      - jobmanager
+
+volumes:
+  pgdata:
+  flink-checkpoints:
